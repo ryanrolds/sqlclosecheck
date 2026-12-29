@@ -215,9 +215,17 @@ func getTargetTypesValues(b *ssa.BasicBlock, i int, targetTypes []any) []targetV
 }
 
 func checkClosed(refs *[]ssa.Instruction, targetTypes []any) bool {
+	return checkClosedWithVisited(refs, targetTypes, make(map[*ssa.Phi]bool))
+}
+
+func checkClosedWithVisited(refs *[]ssa.Instruction, targetTypes []any, visited map[*ssa.Phi]bool) bool {
+	if refs == nil {
+		return false
+	}
+
 	numInstrs := len(*refs)
 	for idx, ref := range *refs {
-		action := getAction(ref, targetTypes)
+		action := getAction(ref, targetTypes, visited)
 		switch action {
 		case actionClosed, actionReturned, actionHandled:
 			return true
@@ -232,7 +240,7 @@ func checkClosed(refs *[]ssa.Instruction, targetTypes []any) bool {
 	return false
 }
 
-func getAction(instr ssa.Instruction, targetTypes []any) action {
+func getAction(instr ssa.Instruction, targetTypes []any, visited map[*ssa.Phi]bool) action {
 	switch instr := instr.(type) {
 	case *ssa.Defer:
 		if instr.Call.Value != nil {
@@ -251,7 +259,7 @@ func getAction(instr ssa.Instruction, targetTypes []any) action {
 			// If it is a deferred function, go further down the call chain
 			if f, ok := instr.Call.Value.(*ssa.Function); ok {
 				for _, b := range f.Blocks {
-					if checkClosed(&b.Instrs, targetTypes) {
+					if checkClosedWithVisited(&b.Instrs, targetTypes, visited) {
 						return actionHandled
 					}
 				}
@@ -282,7 +290,13 @@ func getAction(instr ssa.Instruction, targetTypes []any) action {
 			return actionPassed
 		}
 	case *ssa.Phi:
-		return actionPassed
+		if visited[instr] {
+			return actionUnhandled
+		}
+		visited[instr] = true
+		if checkClosedWithVisited(instr.Referrers(), targetTypes, visited) {
+			return actionHandled
+		}
 	case *ssa.MakeInterface:
 		return actionPassed
 	case *ssa.Store:
@@ -304,7 +318,7 @@ func getAction(instr ssa.Instruction, targetTypes []any) action {
 			if c, ok := aRef.(*ssa.MakeClosure); ok {
 				if f, ok := c.Fn.(*ssa.Function); ok {
 					for _, b := range f.Blocks {
-						if checkClosed(&b.Instrs, targetTypes) {
+						if checkClosedWithVisited(&b.Instrs, targetTypes, visited) {
 							return actionHandled
 						}
 					}
@@ -326,13 +340,13 @@ func getAction(instr ssa.Instruction, targetTypes []any) action {
 			}
 
 			if types.Identical(instrType, tt) {
-				if checkClosed(instr.Referrers(), targetTypes) {
+				if checkClosedWithVisited(instr.Referrers(), targetTypes, visited) {
 					return actionHandled
 				}
 			}
 		}
 	case *ssa.FieldAddr:
-		if checkClosed(instr.Referrers(), targetTypes) {
+		if checkClosedWithVisited(instr.Referrers(), targetTypes, visited) {
 			return actionHandled
 		}
 	case *ssa.Return:
